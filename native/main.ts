@@ -26,7 +26,7 @@ import { clipboard, frame, levelSettings, onFixedUpdate, onPreferencesChange, on
 import { onAction, onPointerButton, onTouch, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { Content, Progress, Rules, SessionClass, type ContentCfg, type Lesson, type Session, type State } from "./game.ts";
+import { COMPANIONS, Content, Life, Progress, Rules, SessionClass, type CompanionSlot, type ContentCfg, type Lesson, type Need, type Session, type State } from "./game.ts";
 import * as audio from "./audio.ts";
 import { S, T, contentName } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -36,7 +36,7 @@ import { drawScreens } from "./screens.ts";
 import { applyTokens, initStyles } from "./style.ts";
 
 export type ScreenName = "title" | "modes" | "journey" | "learn" | "setup" | "game" | "results" | "board" | "profile";
-export type OverlayName = "pause" | "settings" | "help" | "decor";
+export type OverlayName = "pause" | "settings" | "help" | "decor" | "life";
 export interface SetupView { cfg: ContentCfg; ranked: boolean; dailyDone: number | null; kind: "practice" | "challenge" | null; picked: string | null }
 export interface ResultsView {
   completed: boolean; status: string; score: { care: number; discovery: number; bond: number; timeBonus: number; invalidAttempts: number; total: number };
@@ -58,6 +58,7 @@ export const app = {
   /** boot → profile-ready → preparing → active ↔ paused → results (main.js machine). */
   machine: "profile-ready" as "profile-ready" | "preparing" | "active" | "paused" | "results",
   session: null as Session | null,
+  room: null as { companions: [Session, Session]; selected: CompanionSlot } | null,
   mode: "practice",
   setup: null as SetupView | null,
   lastSetup: null as { cfg: ContentCfg; mode: string } | null,
@@ -82,8 +83,14 @@ export const fresh = (): boolean => frame().frame !== app.openedFrame;
 export const topOverlay = (): OverlayName | null => app.overlays[app.overlays.length - 1] ?? null;
 
 // ------------------------------------------------------------------ helpers
+let announceFrame = -1;
+let announceCount = 0;
 export function announce(text: string, assertive = false): void {
-  if (text) ui.announce(text.slice(0, 500), { politeness: assertive ? "assertive" : "polite" });
+  if (!text) return;
+  const f = frame().frame;
+  if (f !== announceFrame) { announceFrame = f; announceCount = 0; }
+  if (++announceCount > 4) return;
+  ui.announce(text.slice(0, 500), { politeness: assertive ? "assertive" : "polite" });
 }
 export function toast(text: string): void {
   app.toasts.push({ text, until: now() + 3.2 });
@@ -138,6 +145,7 @@ export function startMode(mode: string): void {
   app.mode = mode;
   if (mode === "learn") { showScreen("learn"); return; }
   if (mode === "journey") { showScreen("journey"); return; }
+  if (mode === "room") { enterSharedRoom(); return; }
   if (mode === "daily") {
     const cfg = Content.dailyConfig(dailyKey());
     const done = profile().daily[cfg.dailyKey!];
@@ -178,9 +186,49 @@ export function startLesson(lessonId: string): void {
 }
 
 // ------------------------------------------------------------------ session lifecycle
+function enterSharedRoom(): void {
+  const saved = platform.loadRoom();
+  function resident(slot: CompanionSlot): Session {
+    const cfg = Content.roomConfig(slot === 1);
+    const opts = { mode: "room", undo: true, ranked: false, now: platform.nowMs() };
+    if (saved) {
+      try {
+        const { session } = SessionClass.restore(cfg, saved.companions[slot], opts);
+        if (session.state.stageId === cfg.id && session.state.openCare && !session.terminal) {
+          Rules.retuneSeason(session.state, cfg.season as string);
+          return session;
+        }
+      } catch { /* restore the other companion even if this snapshot is unavailable */ }
+    }
+    return new SessionClass(cfg, opts);
+  }
+  app.room = { companions: [resident(0), resident(1)], selected: saved?.selected ?? 0 };
+  app.session = app.room.companions[app.room.selected];
+  app.lesson = null;
+  app.lastSetup = null;
+  enterPlayfield(app.session.content);
+}
+export function selectCompanion(slot: CompanionSlot): void {
+  const room = app.room;
+  if (!room || room.selected === slot || app.machine !== "active" || app.overlays.length || resolving) return;
+  room.selected = slot;
+  app.session = room.companions[slot];
+  app.floats = [];
+  app.toasts = [];
+  app.caption = null;
+  app.suggested = app.hover = null;
+  app.cravingAnnounced = !!app.session.state.craving;
+  render.setHighlight(null);
+  render.setMood(Rules.moodOf(app.session.state));
+  syncLook();
+  render.setCompanionFocus(slot, Rules.moodOf(room.companions[slot === 0 ? 1 : 0].state));
+  saveSnapshot();
+  announce(T("Caring for {name}", { name: COMPANIONS[slot] }));
+}
 export function beginSession(cfgIn?: ContentCfg): void {
   const src = cfgIn ?? app.setup?.cfg;
   if (!src) return;
+  app.room = null;
   const cfg = JSON.parse(JSON.stringify(src)) as ContentCfg; // detach
   const assists: string[] = [];
   if (platform.options.timingAssist) {
@@ -209,6 +257,10 @@ function enterPlayfield(cfg: ContentCfg): void {
   render.setTheme(cfg.theme || Content.DEFAULT_THEME, cfg.seed);
   render.setDecor(s.state.decorPlaced);
   render.setMood(Rules.moodOf(s.state));
+  lastHabitat = s.state.room?.habitat ?? "";
+  syncLook();
+  const room = app.room;
+  render.setCompanionFocus(room?.selected ?? null, room ? Rules.moodOf(room.companions[room.selected === 0 ? 1 : 0].state) : undefined);
   saveSnapshot();
   announce(T("{name}. {objective}. Session started.", { name: contentName(cfg.name), objective: objectiveText(cfg) }), true);
   if (app.lesson) showLessonStep();
@@ -254,6 +306,7 @@ export function act(type: string, args: Record<string, unknown> = {}): void {
   render.react(st.lastEvent?.action ?? type, Rules.ACTIONS[type]?.kind ?? "pass", { discovery: result.discoveryGain > 0, cravingMet: result.cravingBonus });
   render.setMood(Rules.moodOf(st));
   if (type === "decorate") render.setDecor(st.decorPlaced);
+  if (result.life) lifeResult(result.life as LifeEvent);
   const gain = result.careGain + result.discoveryGain;
   if (gain > 0) floatText(`+${gain}`);
   haptic(12);
@@ -266,13 +319,19 @@ function floatText(text: string): void {
   const p = render.creatureAnchor();
   if (p) app.floats.push({ text, x: p.x, y: p.y, at: now() });
 }
+function roomWish(slot: CompanionSlot, need: Need): string {
+  const wish = need === "hunger" ? T("🍲 wishes for food") : need === "hygiene" ? T("🫧 wishes for a bath")
+    : need === "fun" ? T("🧶 wishes to play") : T("💤 wishes for a nap");
+  return `${COMPANIONS[slot]}: ${wish}`;
+}
 function afterAction(st: State): void {
   saveSnapshot();
   if (st.craving && !app.cravingAnnounced) {
     app.cravingAnnounced = true;
     audio.event("craving");
     const n = st.craving.need;
-    announce(n === "hunger" ? T("Mote is hungry.") : n === "hygiene" ? T("Mote wants a bath.") : n === "fun" ? T("Mote wants to play.") : T("Mote is sleepy."));
+    if (app.room) announce(roomWish(app.room.selected, n));
+    else announce(n === "hunger" ? T("Mote is hungry.") : n === "hygiene" ? T("Mote wants a bath.") : n === "fun" ? T("Mote wants to play.") : T("Mote is sleepy."));
   } else if (!st.craving) app.cravingAnnounced = false;
 }
 /** Tapping Mote performs a contextual pet when legal; otherwise Mote still answers the touch. */
@@ -283,14 +342,39 @@ export function creatureTapped(): void {
   else {
     render.react("pet", "ack");
     audio.event("ack");
-    announce(T("Mote wiggles happily."));
+    if (!app.room) announce(T("Mote wiggles happily."));
   }
 }
 /** A tray slot: decorate opens the drawer, every other action acts. */
 export function trayAction(id: string): void {
-  if (id === "decorate") openDecor();
+  if (id === "life") openLife();
+  else if (id === "decorate") openDecor();
   else act(id);
 }
+export interface LifeEvent { kind: string; item?: string; fresh?: boolean; fit?: boolean; season?: string[] }
+/** Shows the room-life look: outfit, color and habitat of the focused companion. */
+export function syncLook(): void {
+  const s = app.session;
+  const r = s?.state.room;
+  if (!s || !r) { render.setLook("", 0); return; }
+  const tint = Life.COLORS.find((c) => c.id === r.color)?.tint ?? 0;
+  render.setLook(r.outfit, r.color === "sunny" ? 0 : tint);
+  if (r.habitat !== lastHabitat) { lastHabitat = r.habitat; render.setTheme(r.habitat, s.content.seed); }
+}
+let lastHabitat = "";
+function lifeResult(ev: LifeEvent): void {
+  syncLook();
+  const nameOf = (list: { id: string; name: string }[], id?: string): string => T(list.find((x) => x.id === id)?.name ?? "");
+  if (ev.kind === "find") toast(T("Found: {name}!", { name: nameOf(Life.FINDS, ev.item) }));
+  else if (ev.kind === "color") toast(T("New color: {name}!", { name: nameOf(Life.COLORS, ev.item) }));
+  else if (ev.kind === "scene" && ev.fit) toast(T("A perfect fit for this age!"));
+  for (const g of ev.season ?? []) toast(T("Season goal done: {goal}", { goal: g === "snack" ? T("Snack") : g === "outfit" ? T("Outfit") : T("Habitat") }));
+}
+export function openLife(): void {
+  if (!app.session?.state.room || app.machine !== "active") return;
+  openOverlay("life");
+}
+export function lifeAct(type: string, item?: string): void { act(type, item ? { item } : {}); }
 export function openDecor(): void {
   if (!app.session || app.machine !== "active") return;
   openOverlay("decor");
@@ -306,6 +390,7 @@ export function undo(): void {
     afterAction(s.state);
     render.setMood(Rules.moodOf(s.state));
     render.setDecor(s.state.decorPlaced);
+    syncLook();
   } else announce(T("Nothing to undo."));
 }
 /** Hints use the same legal-action API as play: the craving's best action, else the lowest need's. */
@@ -362,6 +447,7 @@ export function leave(): void {
 function endPlayfield(): void {
   app.lesson = null;
   app.session = null;
+  app.room = null;
   app.machine = "profile-ready";
 }
 export function retry(): void {
@@ -491,6 +577,7 @@ export function resumeSession(): void {
   const cfg = findContent(snap.contentId);
   if (!cfg) { platform.clearSnapshot(); return; }
   try {
+    app.room = null;
     const dailyDone = snap.mode === "daily" && !!cfg.dailyKey && !!profile().daily[cfg.dailyKey];
     const { session, away } = SessionClass.restore(cfg, snap.snapshot, {
       mode: snap.mode, envelope: snap.envelope, undo: snap.mode === "practice" || snap.mode === "learn",
@@ -509,6 +596,11 @@ export function resumeSession(): void {
   }
 }
 function saveSnapshot(): void {
+  if (app.room) {
+    const { selected, companions } = app.room;
+    platform.saveRoom({ selected, companions: [companions[0].snapshot(), companions[1].snapshot()] });
+    return;
+  }
   const s = app.session;
   if (!s || s.terminal) return;
   platform.saveSnapshot({ contentId: s.content.id, mode: app.mode, snapshot: s.snapshot(), envelope: s.exportReplay() });
@@ -516,6 +608,7 @@ function saveSnapshot(): void {
 
 // ------------------------------------------------------------------ text helpers
 export function objectiveText(cfg: ContentCfg): string {
+  if (cfg.openCare) return T("Care for Mote and Pip.");
   const g = cfg.goals || {};
   const parts: string[] = [];
   if (g.bondLevel) parts.push(T("reach Bond level {n}", { n: g.bondLevel }));
@@ -601,7 +694,10 @@ function pointerInput(wasPlaying: boolean): void {
   if (!wasPlaying || app.screen !== "game" || app.overlays.length || !app.session) return;
   for (const p of list) {
     if (!inside(view, p.x, p.y) || hudRects.some((r) => inside(r, p.x, p.y))) continue;
-    if (render.hitsCreature(p.x, p.y)) creatureTapped();
+    const slot = render.hitCompanion(p.x, p.y);
+    if (slot === null) continue;
+    if (app.room && slot !== app.room.selected) selectCompanion(slot);
+    else creatureTapped();
   }
 }
 
@@ -624,7 +720,12 @@ onStart(() => {
   initStyles();
   platform.initPlatform();
   audio.loadSfx();
-  audio.setCaptionHandler((key) => { if (platform.options.captions) app.caption = { text: "♪ " + T(key), until: now() + 2.2 }; });
+  audio.setCaptionHandler((key) => {
+    if (!platform.options.captions) return;
+    const craving = app.session?.state.craving;
+    const text = app.room && craving && key === audio.CAPTIONS.craving ? roomWish(app.room.selected, craving.need) : T(key);
+    app.caption = { text: "♪ " + text, until: now() + 2.2 };
+  });
   render.setReducedMotion(preferences().reducedMotion);
   applyLook();
   render.setTheme(Content.DEFAULT_THEME, 1);

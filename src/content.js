@@ -4,6 +4,7 @@
  * Dependency-light: imports only the rules module.
  */
 import { ACTIONS, NEEDS, fnv1a, createGame, applyCommand, legalActions, isTerminal, bondLevel } from './rules.js';
+import { seasonFor } from './life.js';
 
 export const CONTENT_VERSION = 2;
 export const BUILD_VERSION = '1.0.0';
@@ -259,6 +260,21 @@ export function practiceConfig(difficultyId, seed) {
   };
 }
 
+const ROOM_LIFE = ['dress', 'habitat', 'job', 'scene', 'outside', 'pair'];
+
+/** Shared room care has no score goal, deadline, or neglect ending. */
+export function roomConfig(pip = false) {
+  const id = pip ? 'room-pip' : 'room-mote';
+  return {
+    ...practiceConfig('gentle', pip ? 2 : 1),
+    id, stageId: id, name: pip ? 'Pip' : 'Mote',
+    openCare: true, goals: {}, tickLimit: 0, maxCommands: 0, par: 0, allowedDecor: [],
+    allowedActions: [...practiceConfig('gentle', 1).allowedActions, ...ROOM_LIFE],
+    season: seasonFor(),
+    startNeeds: pip ? { hunger: 380, hygiene: 720, fun: 630, energy: 480 } : { hunger: 650, hygiene: 600, fun: 480, energy: 760 },
+  };
+}
+
 /* ------------------------------------------------------------------ *
  * Challenge variants (constrained goals).
  * ------------------------------------------------------------------ */
@@ -351,6 +367,9 @@ export function toRulesConfig(contentCfg) {
     startNeeds: contentCfg.startNeeds,
     cravingEvery: contentCfg.cravingEvery,
     timeBonusPerTick: contentCfg.timeBonusPerTick,
+    openCare: contentCfg.openCare,
+    theme: contentCfg.theme,
+    season: contentCfg.season,
   };
 }
 

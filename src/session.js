@@ -46,6 +46,8 @@ export class Session {
       this._undoStack.push(snapshot);
       if (this._undoStack.length > 64) this._undoStack.shift();
     }
+    // The room is open-ended and uses local per-companion snapshots, with no score replay.
+    if (this.content.openCare) return result;
     this.envelope.commands.push({ id: cmd.id, type: cmd.type, args: cmd.args });
     if (this.envelope.commands.length % 10 === 0) {
       this.envelope.hashChain.push({ n: this.envelope.commands.length, hash: rules.hashState(this.state) });
@@ -130,6 +132,9 @@ function contentCfgToRules(cfg) {
     startNeeds: cfg.startNeeds,
     cravingEvery: cfg.cravingEvery,
     timeBonusPerTick: cfg.timeBonusPerTick,
+    openCare: cfg.openCare,
+    theme: cfg.theme,
+    season: cfg.season,
   };
 }
 

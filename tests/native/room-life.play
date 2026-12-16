@@ -1,0 +1,22 @@
+# Room life: the More sheet opens, an outfit is worn, a season goal pays, a job runs, the variety log shows.
+# viewport 1280x800@1
+until 600 Daily Challenge
+frames 10
+click =Play
+until 120 Choose a mode
+frames 10
+click =Shared room
+until 240 Caring for Mote
+frames 20
+click =More
+until 120 Room life
+expect Season:
+click =Sun Hat
+frames 20
+expect Worn ✓
+click =Helper
+frames 20
+expect Variety log
+save room-life
+click =Done
+frames 10

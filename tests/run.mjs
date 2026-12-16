@@ -8,7 +8,7 @@
  */
 import * as rules from '../src/rules.js';
 import * as content from '../src/content.js';
-import { verifyReplay } from '../src/session.js';
+import { Session, verifyReplay } from '../src/session.js';
 import { migrateProfile, DEFAULT_SETTINGS } from '../src/progress.js';
 
 let passed = 0, failed = 0;
@@ -29,6 +29,7 @@ const BASE_CFG = {
 /* ============ 1. Every legal action applies deterministically ============ */
 {
   for (const [id, def] of Object.entries(rules.ACTIONS)) {
+    if (def.life) continue; // room life actions are covered in section 17
     const s = rules.createGame({ ...BASE_CFG, goals: {}, tickLimit: 100 });
     s.needs = { hunger: 400, hygiene: 400, fun: 400, energy: 400 };
     const args = def.takesItem ? { item: 'rug-round' } : {};
@@ -321,6 +322,107 @@ console.log('\nContent validation:');
   const better3 = rules.compareResults(mk('complete', 100, 0, 50, 'a'), mk('expired', 200, 0, 50, 'b'));
   ok(better3 < 0, 'tie-break: completion beats score');
 }
+
+/* ============ 15. Shared room companions ============ */
+{
+  const mote = new Session(content.roomConfig(), { mode: 'room', undo: true });
+  const pip = new Session(content.roomConfig(true), { mode: 'room', undo: true });
+  const moteBefore = mote.snapshot();
+  const pipBefore = pip.snapshot();
+  eq(moteBefore.needs.hunger, 650, 'Mote starts with individual needs');
+  eq(pipBefore.needs.hunger, 380, 'Pip starts with individual needs');
+  ok(pip.act('feed').ok, 'Pip can be fed');
+  eq(pip.state.needs.hunger, 691, 'Pip receives food and its turn advances');
+  eq(mote.snapshot(), moteBefore, 'Pip care leaves Mote and its turn unchanged');
+  const restored = Session.restore(content.roomConfig(true), pip.snapshot(), { mode: 'room', undo: true }).session;
+  eq(restored.snapshot(), pip.snapshot(), 'Pip snapshot resumes without advancing');
+  ok(pip.undo(), 'Pip can undo its own action');
+  eq(pip.snapshot(), pipBefore, 'Pip undo restores only its own needs');
+  const empty = rules.deserialize(pipBefore);
+  for (const need of rules.NEEDS) empty.needs[need] = 0;
+  rules.applyCommand(empty, { id: 'room-empty', type: 'wait' });
+  ok(!rules.isTerminal(empty), 'low needs never end shared room care');
+  ok(rules.applyCommand(empty, { id: 'room-refeed', type: 'feed' }).ok, 'care can resume after all needs reach zero');
+}
+
+/* ============ 16. Growing up (room ages) ============ */
+{
+  const room = () => rules.createGame(content.toRulesConfig(content.roomConfig()));
+  const waitFrom = (s) => {
+    s.needs = { hunger: 500, hygiene: 500, fun: 500, energy: 500 };
+    rules.applyCommand(s, { id: 'age-wait', type: 'wait' });
+    return { ...s.needs };
+  };
+  const little = room();
+  eq(rules.ageOf(little).id, 'little', 'new room companion is little');
+  eq(waitFrom(little), { hunger: 497, hygiene: 498, fun: 497, energy: 499 }, 'little decay is the baseline');
+  const young = room(); young.bondPoints = 140;
+  eq(rules.ageOf(young).id, 'young', 'bond level 3 is young');
+  eq(waitFrom(young), { hunger: 496, hygiene: 498, fun: 496, energy: 499 }, 'young hunger and fun fall faster');
+  const grown = room(); grown.bondPoints = 700;
+  eq(rules.ageOf(grown).id, 'grown', 'bond level 7 is grown');
+  eq(waitFrom(grown), { hunger: 498, hygiene: 498, fun: 498, energy: 498 }, 'grown needs fall evenly, energy faster');
+  // Scored modes keep their pinned decay at every bond level.
+  const scored = rules.createGame(content.toRulesConfig(content.getStage('c1s1')));
+  scored.bondPoints = 700;
+  eq(waitFrom(scored), { hunger: 494, hygiene: 499, fun: 499, energy: 499 }, 'scored modes ignore age');
+  // Age is derived from saved bond, so a save round-trip keeps it.
+  eq(rules.ageOf(rules.deserialize(rules.serialize(grown))).id, 'grown', 'age survives save and load');
+}
+
+/* ============ 17. Room life (outfits, habitats, jobs, scenes, outside, pairing, seasons) ============ */
+{
+  const mk = () => rules.createGame(content.toRulesConfig(content.roomConfig()));
+  let seq = 0;
+  const run = (s, type, args) => rules.applyCommand(s, { id: `l-${seq++}`, type, args });
+  const full = (s) => { s.needs = { hunger: 800, hygiene: 800, fun: 800, energy: 800 }; };
+  const s = mk();
+  ok(!!s.room && s.room.colors.length === 1, 'the room starts with one color');
+  ok(!run(s, 'dress', { item: 'nope' }).ok, 'unknown outfit is refused');
+  ok(!run(s, 'job', {}).ok, 'a job needs an item');
+  ok(!rules.applyCommand(rules.createGame({ ...BASE_CFG }), { id: 'x', type: 'dress', args: { item: 'cape' } }).ok, 'outfits exist only in the shared room');
+  // seasons: outfit, habitat, snack each pay Trust once
+  rules.retuneSeason(s, 'winter');
+  const bond0 = s.bondPoints;
+  ok(run(s, 'dress', { item: 'cape' }).ok && s.room.outfit === 'cape', 'dressing sets the outfit');
+  ok(s.bondPoints - bond0 >= life_bonus(), 'the season outfit earns Trust');
+  run(s, 'dress', { item: 'scarf' }); run(s, 'dress', { item: 'cape' });
+  eq(s.room.seasonDone, ['outfit'], 'a season goal pays once');
+  run(s, 'habitat', { item: 'starlit-den' });
+  full(s); run(s, 'snack');
+  eq([...s.room.seasonDone].sort(), ['habitat', 'outfit', 'snack'], 'all three season goals complete');
+  ok(rules.retuneSeason(s, 'spring') && s.room.seasonDone.length === 0, 'a new season resets its goals');
+  // habitats shift decay
+  const h = mk(); h.room.habitat = 'tidepool';
+  h.needs = { hunger: 500, hygiene: 500, fun: 500, energy: 500 }; run(h, 'wait');
+  eq(h.needs, { hunger: 497, hygiene: 499, fun: 497, energy: 498 }, 'tidepool: hygiene falls slower, energy faster');
+  // jobs pay one need and tire another
+  full(s); const e0 = s.needs.energy; ok(run(s, 'job', { item: 'performer' }).ok && s.needs.energy < e0, 'a job tires');
+  s.needs.energy = 100; ok(!run(s, 'job', { item: 'helper' }).ok, 'too tired to work');
+  // scenes fit ages
+  const a = mk(), b = mk(); full(a); full(b);
+  b.bondPoints = 700; a.needs.fun = b.needs.fun = 400; // grown
+  run(a, 'scene', { item: 'catch' }); run(b, 'scene', { item: 'catch' });
+  ok(a.needs.fun > b.needs.fun, 'little plays catch better than grown');
+  // outside and pairing need high needs
+  const o = mk(); o.needs.hunger = 300;
+  eq(run(o, 'outside').reason, 'needs-low', 'going outside needs high needs');
+  full(o); ok(run(o, 'outside').ok && o.room.log.length === 1, 'a find lands in the variety log');
+  eq(run(o, 'pair').reason, 'needs-bond', 'pairing needs trust');
+  o.bondPoints = 140; full(o);
+  const before = o.room.colors.length;
+  ok(run(o, 'pair').ok && o.room.colors.length === before + 1 && o.room.color !== 'sunny', 'pairing reveals a new color');
+  // determinism and save round-trip
+  const d1 = mk(), d2 = mk();
+  for (const d of [d1, d2]) { full(d); d.bondPoints = 300; for (const [t, a2] of [['outside'], ['pair'], ['dress', { item: 'goggles' }]]) { full(d); rules.applyCommand(d, { id: `d-${t}`, type: t, args: a2 || {} }); } }
+  eq(rules.hashState(d1), rules.hashState(d2), 'room life is deterministic');
+  eq(rules.hashState(rules.deserialize(rules.serialize(d1))), rules.hashState(d1), 'room life survives save and load');
+  const old = rules.serialize(mk()); delete old.room;
+  ok(rules.deserialize(old).room.colors.length === 1, 'a save from before room life gains a room');
+  let n = 0; while (rules.legalActions(d1).length && n++ < 80) { full(d1); const r = run(d1, 'pair'); if (!r.ok) break; }
+  ok(d1.room.colors.length <= 6, 'colors never exceed the set');
+}
+function life_bonus() { return 12; }
 
 /* ============ summary ============ */
 console.log(`\n${passed} passed, ${failed} failed`);

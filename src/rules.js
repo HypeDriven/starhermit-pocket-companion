@@ -6,6 +6,8 @@
  * identically on every platform. Formatting happens only in presentation.
  */
 
+import * as life from './life.js';
+
 export const RULES_VERSION = 3;
 export const STATE_VERSION = 2;
 
@@ -16,6 +18,55 @@ export const NEGLECT_THRESHOLD = 50;
 /** Bond level thresholds (cumulative bond points). */
 export const BOND_LEVELS = [0, 30, 75, 140, 230, 350, 500, 700, 950, 1250, 1600];
 export const MAX_BOND_LEVEL = BOND_LEVELS.length - 1;
+
+/**
+ * Ages of a companion in the open-ended shared room. The age is derived from
+ * bond level (already saved), so no save field is added. Each age shifts the
+ * per-tick decay of needs (permille, added to the base, never below 1 when the
+ * base is above 0). 'little' is the baseline, so existing rooms start unchanged.
+ * Scored modes (Learn, Journey, Daily, Practice, Challenge, Chase) are unaffected.
+ */
+export const AGES = [
+  { id: 'little', name: 'Little', fromBond: 0, decay: {} },
+  { id: 'young', name: 'Young', fromBond: 3, decay: { hunger: 1, fun: 1 } },
+  { id: 'grown', name: 'Grown', fromBond: 6, decay: { hunger: -1, fun: -1, energy: 1 } },
+];
+
+function newRoom(config) {
+  return {
+    season: life.SEASONS.some((x) => x.id === config.season) ? config.season : 'spring',
+    outfit: '',
+    habitat: life.HABITATS.some((h) => h.id === config.theme) ? config.theme : life.HABITATS[0].id,
+    color: 'sunny', colors: ['sunny'], finds: [], log: [], seasonDone: [],
+  };
+}
+
+/** The window's season changed: the season goals reset (not a command; saved with the state). */
+export function retuneSeason(state, season) {
+  if (state.openCare !== true || !state.room || state.room.season === season || !life.SEASONS.some((x) => x.id === season)) return false;
+  state.room.season = season;
+  state.room.seasonDone = [];
+  return true;
+}
+
+export function seasonOf(state) {
+  return life.SEASONS.find((x) => x.id === state.room?.season) || life.SEASONS[0];
+}
+
+export function ageOf(state) {
+  let age = AGES[0];
+  const lvl = bondLevel(state);
+  for (const a of AGES) if (lvl >= a.fromBond) age = a;
+  return age;
+}
+
+/** Per-tick decay for a need, with the age shift applied only in the open room. */
+export function decayFor(state, need) {
+  const base = state.decay[need];
+  if (state.openCare !== true || base <= 0) return base;
+  const hab = life.HABITATS.find((h) => h.id === state.room?.habitat);
+  return Math.max(1, base + (ageOf(state).decay[need] || 0) + (hab?.decay[need] || 0));
+}
 
 /* ------------------------------------------------------------------ *
  * Seeded random streams (mulberry32). Separate streams per concern so
@@ -112,6 +163,38 @@ export const ACTIONS = {
     },
     blurb: 'Place a room decoration. Free — makes the room yours.',
   },
+  dress: {
+    id: 'dress', label: 'Outfit', kind: 'room', ticks: 0, life: 'outfit', items: life.OUTFITS,
+    effects: {}, gate: lifeGate('outfit'),
+    blurb: 'Change what Mote wears. Free.',
+  },
+  habitat: {
+    id: 'habitat', label: 'Habitat', kind: 'room', ticks: 0, life: 'habitat', items: life.HABITATS,
+    effects: {}, gate: lifeGate('habitat'),
+    blurb: 'Swap the room. Each habitat shifts how needs fall.',
+  },
+  job: {
+    id: 'job', label: 'Job', kind: 'life', ticks: 4, life: 'job', items: life.JOBS,
+    effects: {}, gate: (s, a) => lifeGate('job')(s, a) || (s.needs.energy < 150 ? 'too-tired' : null),
+    blurb: 'Work a turn. Pays one need and tires another.',
+  },
+  scene: {
+    id: 'scene', label: 'Play scene', kind: 'life', ticks: 3, life: 'scene', items: life.SCENES,
+    effects: {}, gate: (s, a) => lifeGate('scene')(s, a) || (s.needs.energy < 130 ? 'too-tired' : null),
+    blurb: 'A short game. The age that fits it plays best.',
+  },
+  outside: {
+    id: 'outside', label: 'Look outside', kind: 'life', ticks: 6, life: 'outside',
+    effects: { hunger: -120, hygiene: -100, energy: -150 },
+    gate: (s) => NEEDS.every((n) => s.needs[n] >= 500) ? null : 'needs-low',
+    blurb: 'Explore for a turn and bring back a find. Needs must be high.',
+  },
+  pair: {
+    id: 'pair', label: 'Pair', kind: 'life', ticks: 3, life: 'pair',
+    effects: { fun: 60, energy: -60 },
+    gate: (s) => bondLevel(s) < 2 ? 'needs-bond' : !NEEDS.every((n) => s.needs[n] >= 500) ? 'needs-low' : s.room && s.room.colors.length >= life.COLORS.length ? 'nothing-new' : null,
+    blurb: 'Pair two cared-for companions to reveal a new color.',
+  },
   wait: {
     id: 'wait', label: 'Wait', kind: 'pass', ticks: 1,
     effects: {},
@@ -120,7 +203,20 @@ export const ACTIONS = {
   },
 };
 
+function lifeGate(kind) {
+  return (s, a) => {
+    if (s.openCare !== true) return 'action-unavailable';
+    const item = a && a.item;
+    if (item === undefined) return null;
+    const def = Object.values(ACTIONS).find((d) => d.life === kind);
+    return def.items.some((i) => i.id === item) ? null : 'unknown-item';
+  };
+}
+
 export const INVALID_REASONS = {
+  'needs-low': 'Every need must be at least half full first.',
+  'needs-bond': 'Needs a little more trust first (Bond 2).',
+  'nothing-new': 'Every color has already been found.',
   'full': 'Not hungry right now — the bowl would go to waste.',
   'already-clean': 'Already squeaky clean.',
   'too-tired': 'Too tired for that. Try Rest first.',
@@ -193,6 +289,10 @@ export function createGame(config) {
     rngRules: 0,
     log: [],              // terse per-command records for "while you were away"
   };
+  if (config.openCare === true) {
+    state.openCare = true;
+    state.room = newRoom(config);
+  }
   const rng = makeRng(state.seed);
   // Warm the rules stream so identical seeds with different stage ids diverge.
   rng.state = (rng.state ^ fnv1a(state.stageId)) >>> 0;
@@ -215,12 +315,12 @@ export function legalActions(state) {
       legal: false, reason: 'game-over', ticks: ACTIONS[id]?.ticks || 0,
     }));
   }
-  return state.allowedActions.map((id) => {
+  return state.allowedActions.filter((id) => state.openCare === true || !ACTIONS[id]?.life).map((id) => {
     const def = ACTIONS[id];
     if (!def) return { id, label: id, kind: 'pass', legal: false, reason: 'unknown-action', ticks: 0 };
     const reason = def.takesItem
       ? (state.allowedDecor.length ? null : 'unknown-item')
-      : def.gate(state);
+      : def.gate(state, {});
     return { id, label: def.label, kind: def.kind, legal: reason === null, reason, ticks: def.ticks };
   });
 }
@@ -229,7 +329,8 @@ export function isLegal(state, type, args) {
   const def = ACTIONS[type];
   if (!def) return 'unknown-action';
   if (state.status !== 'active') return 'game-over';
-  if (!state.allowedActions.includes(type)) return 'action-unavailable';
+  if (!state.allowedActions.includes(type) || (def.life && state.openCare !== true)) return 'action-unavailable';
+  if (def.life && def.items && !(args && args.item)) return 'unknown-item';
   return def.gate(state, args || {});
 }
 
@@ -281,8 +382,15 @@ export function applyCommand(state, command) {
   let discoveryGain = 0;
   let cravingBonus = false;
 
+  let effects = def.effects;
+  const item = def.life && def.items ? String(cmd.args.item) : null;
+  if (def.life === 'job' || def.life === 'scene') {
+    const it = def.items.find((i) => i.id === item);
+    effects = { ...it.effects };
+    if (def.life === 'scene' && it.fits === ageOf(state).id) effects.fun += life.SCENE_FIT_BONUS;
+  }
   for (const need of NEEDS) {
-    const delta = def.effects[need] || 0;
+    const delta = effects[need] || 0;
     if (delta > 0) {
       const restored = Math.min(NEED_MAX - state.needs[need], delta);
       state.needs[need] += restored;
@@ -301,6 +409,16 @@ export function applyCommand(state, command) {
   }
   if (cravingBonus) state.craving = null;
 
+  let lifeEvent = null;
+  if (def.life) lifeEvent = applyLife(state, def, item, rng, (d) => { discoveryGain += d; }, (b) => { bondGain += b; });
+  if (def.life) {
+    const bonus = checkSeasonGoals(state, def, lifeEvent);
+    if (bonus.length) bondGain += life.SEASON_GOAL_BOND * bonus.length;
+    if (bonus.length) lifeEvent = { ...(lifeEvent || {}), season: bonus };
+  } else if (def.id === 'snack' && state.openCare === true) {
+    const bonus = checkSeasonGoals(state, def, null);
+    if (bonus.length) { bondGain += life.SEASON_GOAL_BOND * bonus.length; lifeEvent = { season: bonus }; }
+  }
   if (def.takesItem) {
     const item = String(cmd.args.item);
     if (!state.decorPlaced.includes(item)) {
@@ -311,6 +429,8 @@ export function applyCommand(state, command) {
         discoveryGain += 150;
       }
     }
+  } else if (def.life) {
+    // life discoveries are recorded by applyLife
   } else if (def.kind !== 'pass' && !state.discovered.includes(def.id)) {
     state.discovered.push(def.id);
     discoveryGain += 150;
@@ -320,7 +440,7 @@ export function applyCommand(state, command) {
   for (let i = 0; i < def.ticks; i++) {
     state.tick += 1;
     for (const need of NEEDS) {
-      state.needs[need] = Math.max(0, state.needs[need] - state.decay[need]);
+      state.needs[need] = Math.max(0, state.needs[need] - decayFor(state, need));
     }
     maybeSpawnCraving(state, rng);
   }
@@ -340,6 +460,7 @@ export function applyCommand(state, command) {
     careGain, bondGain, discoveryGain, cravingBonus,
     variant: def.kind === 'pass' ? 0 : rng.range(4),
   };
+  if (lifeEvent) state.lastEvent.life = lifeEvent;
   state.log.push({ t: state.tick, a: def.id, c: careGain + discoveryGain, b: bondGain });
   if (state.log.length > 64) state.log.splice(0, state.log.length - 64);
 
@@ -347,9 +468,59 @@ export function applyCommand(state, command) {
 
   return {
     ok: true, tick: state.tick, status: state.status,
-    careGain, bondGain, discoveryGain, cravingBonus,
+    careGain, bondGain, discoveryGain, cravingBonus, life: lifeEvent || undefined,
     terminal: state.terminalReason || undefined,
   };
+}
+
+/** Applies the room-life effect of an action; returns what happened for the presentation. */
+function applyLife(state, def, item, rng, addDiscovery, addBond) {
+  const room = state.room;
+  const key = 'life:' + def.life + ':' + (item || '');
+  if (!state.discovered.includes(key)) { state.discovered.push(key); addDiscovery(150); }
+  if (def.life === 'outfit') { room.outfit = item; return { kind: 'outfit', item }; }
+  if (def.life === 'habitat') { room.habitat = item; return { kind: 'habitat', item }; }
+  if (def.life === 'job' || def.life === 'scene') {
+    const it = def.items.find((i) => i.id === item);
+    return { kind: def.life, item, fit: def.life === 'scene' && it.fits === ageOf(state).id };
+  }
+  if (def.life === 'outside') {
+    const rare = rng.range(10) === 0;
+    const pool = life.FINDS.filter((f) => !!f.rare === rare);
+    const find = pool[rng.range(pool.length)];
+    const fresh = !room.finds.includes(find.id);
+    if (fresh) room.finds.push(find.id);
+    addBond(fresh ? 6 : 1);
+    room.log.push({ kind: 'find', id: find.id, t: state.tick + def.ticks, care: state.score.care, bond: bondLevel(state), age: ageOf(state).id, fresh });
+    if (room.log.length > 40) room.log.splice(0, room.log.length - 40);
+    return { kind: 'find', item: find.id, fresh };
+  }
+  if (def.life === 'pair') {
+    const owned = room.colors;
+    const rare = owned.length >= life.COLORS.length - 1;
+    const pool = life.COLORS.filter((c) => !owned.includes(c.id) && (!c.rare || rare));
+    const color = pool[rng.range(pool.length)];
+    room.colors.push(color.id);
+    room.color = color.id;
+    addBond(8);
+    room.log.push({ kind: 'color', id: color.id, t: state.tick + def.ticks, care: state.score.care, bond: bondLevel(state), age: ageOf(state).id, fresh: true });
+    if (room.log.length > 40) room.log.splice(0, room.log.length - 40);
+    return { kind: 'color', item: color.id, fresh: true };
+  }
+  return null;
+}
+
+/** Season goals: a Snack, the season's outfit and its habitat each earn Trust once. */
+function checkSeasonGoals(state, def, lifeEvent) {
+  const room = state.room;
+  if (!room) return [];
+  const season = seasonOf(state);
+  const out = [];
+  const done = (g) => { if (!room.seasonDone.includes(g)) { room.seasonDone.push(g); out.push(g); } };
+  if (def.id === 'snack') done('snack');
+  if (room.outfit === season.outfit) done('outfit');
+  if (room.habitat === season.habitat) done('habitat');
+  return out;
 }
 
 function trimSeen(state) {
@@ -387,7 +558,7 @@ function goalsMet(state) {
 }
 
 function checkTerminal(state) {
-  if (state.status !== 'active') return;
+  if (state.status !== 'active' || state.openCare === true) return;
   if (goalsMet(state)) {
     state.status = 'complete';
     state.terminalReason = 'goals-met';
@@ -480,6 +651,12 @@ export function deserialize(data) {
   if (!Array.isArray(s.allowedActions)) s.allowedActions = Object.keys(ACTIONS);
   if (!Array.isArray(s.allowedDecor)) s.allowedDecor = [];
   if (!s.craving || typeof s.craving !== 'object') s.craving = null;
+  if (s.openCare === true) {
+    const r = newRoom({});
+    const o = s.room && typeof s.room === 'object' ? s.room : {};
+    s.room = { ...r, ...o };
+    for (const k of ['colors', 'finds', 'log', 'seasonDone']) if (!Array.isArray(s.room[k])) s.room[k] = r[k];
+  }
   if (!['active', 'complete', 'expired', 'neglected'].includes(s.status)) s.status = 'active';
   return s;
 }
@@ -519,6 +696,7 @@ export function hashState(state) {
     ia: state.invalidAttempts, st: state.status, tr: state.terminalReason,
     rng: state.rngRules,
   };
+  if (state.openCare === true) { canonical.openCare = true; canonical.room = state.room; }
   return fnv1a(stableStringify(canonical)).toString(16).padStart(8, '0');
 }
 

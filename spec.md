@@ -1,6 +1,6 @@
 # Pocket Companion — Product and Game Specification
 
-**Document status:** running specification of the game as built: a StarHermit engine script game (engine 1.55.0, `engine.minor=55`), played natively by the StarHermit client and in browsers by the engine's web runtime.
+**Document status:** running specification of the game as built: a StarHermit engine script game (engine 1.62.0, `engine.minor=62`), played natively by the StarHermit client and in browsers by the engine's web runtime.
 **Game index:** 64  
 **Genre:** Companion simulation  
 **Players:** 1 player; optional asynchronous score comparison  
@@ -198,7 +198,7 @@ No module mutates rules state except through a validated command; rendering read
 ## 6. StarHermit integration
 
 ### Packaging and launch
-- `starhermit.txt`: `launch=index.html` (the engine's web loader from `npm run package`, with `starhermit-files.json`), `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, the `control.*` actions (`slot1`–`slot10` on the number keys and numpad, `hint` H, `undo` U, `camera` C, `pause` Escape) with gamepad defaults (Start pause, North hint, West undo, Select camera; the tray and every button by D-pad focus and South), `server=score-script.js`.
+- `starhermit.txt`: `launch=index.html` (the engine's web loader from `npm run package`, with `starhermit-files.json`), `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities `platform,storage,clipboard`, the `control.*` actions (`slot1`–`slot10` on the number keys and numpad, `hint` H, `undo` U, `camera` C, `pause` Escape) with gamepad defaults (Start pause, North hint, West undo, Select camera; the tray and every button by D-pad focus and South), `server=score-script.js`.
 - `.starhermitignore` leaves out tests/, tools/, docs and the dev server.
 
 ### Controls
@@ -306,9 +306,25 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Shared room life
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+The shared room (title → Play → Shared room) holds two companions, Mote and Pip, each with its own needs, bond and room state, saved on the device with no score, deadline or neglect ending. Scored modes are unaffected by everything below. The room life state (`state.room`) is part of the companion's saved state and hash; older saves gain a default room on load.
+
+- **Growing up.** Age follows bond level: Little (0–2), Young (3–5), Grown (6+). Young hunger and fun fall faster; Grown hunger and fun fall slower and energy faster. The Bond block shows the age.
+- **More sheet.** A **More** button at the end of the action tray (no key slot) opens **Room life**: season goals, Outfit, Habitat, Jobs, Play scenes, Look outside, Pair and the Variety log.
+- **Outfits.** Sun Hat, Scarf, Cape and Goggles are worn on the companion (free, no tick cost) and drawn on the 3D body.
+- **Habitats.** Four of the room themes (Hearthwood, Tidepool, Meadow Dawn, Starlit Den) swap the backdrop, floor and large props, and each shifts per-tick decay by at most one permille on one or two needs.
+- **Jobs.** Helper, Performer and Gardener take four ticks, pay one need and tire or dirty another; refused when Energy is under 150.
+- **Play scenes.** Catch (Little), Hop (Young) and Race (Grown) take three ticks and give Fun and cost Energy; the scene that fits the current age adds bonus Fun.
+- **Look outside.** A six-tick explore turn, legal only with every need at least half full, that brings back one find (a rare Star Seed one time in ten) and costs Hunger, Cleanliness and Energy.
+- **Pair.** At Bond 2 or more with every need at least half full, pairing reveals a new color from Sunny, Berry, Mint, Sky, Dusk and the rare Gold (Gold only once the rest are found); the color tints the body.
+- **Variety log.** Every color and find is logged with the care total, bond level and age when it was found (latest eight shown), with counts of colors and finds.
+- **Seasons.** The window's season (from the device date: spring, summer, autumn, winter) sets three goals, a Snack, the season's outfit and the season's habitat; each earns Trust once, and the goals reset when the season changes.
+- Refusals use the same reason line as other actions (not enough trust, needs too low, nothing new to find, too tired).
+
+## Engine 1.62.0
+
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -318,4 +334,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.62.0 (host API minor 62), slow devices get the engine's resolution and quality budget at the lowest graphics levels.

@@ -38,7 +38,7 @@ import { frame } from "starhermit:engine";
 import { bindings, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { Content, Progress, Rules, type Need } from "./game.ts";
+import { COMPANIONS, Content, Life, Progress, Rules, type Need } from "./game.ts";
 import { N, S, T, contentName, plain } from "./i18n.ts";
 import { strings } from "starhermit:engine";
 import * as platform from "./platform.ts";
@@ -46,8 +46,8 @@ import * as render from "./render.ts";
 import {
   app, beginSession, camera, chooseSetup, closeOverlay, copyInvite, decorate, displayName, fresh, goto, hint,
   hudRects, journeyUnlocked, later, leaderboardLine, leave, loadBoard, next, now, objectiveProgress, objectiveText, openOverlay,
-  pause, prepareStage, profile, resultsHeadline, resumeFromSheet, resumeName, resumeSession, retry, setGuestName, signIn, startLesson,
-  startMode, topOverlay, trayAction, undo, view, dailyKey,
+  pause, prepareStage, profile, resultsHeadline, resumeFromSheet, resumeName, resumeSession, retry, selectCompanion, setGuestName, signIn, startLesson,
+  lifeAct, startMode, topOverlay, trayAction, undo, view, dailyKey,
 } from "./main.ts";
 import { token } from "./style.ts";
 
@@ -154,6 +154,7 @@ function drawScreensImmediate(): void {
   else if (top === "settings") settingsSheet(L);
   else if (top === "help") helpSheet(L);
   else if (top === "decor") decorSheet(L);
+  else if (top === "life") lifeSheet(L);
   toasts(L);
   caption(L);
   if (app.focusNext) {
@@ -208,8 +209,12 @@ function playScreen(L: Layout): void {
   paint("page-l", 0, v.y, v.x, v.height, (r) => draw.rect(r.x, r.y, r.width, r.height, bg));
   paint("page-r", v.x + v.width, v.y, f.width - v.x - v.width, v.height, (r) => draw.rect(r.x, r.y, r.width, r.height, bg));
   // Mote as a named target (tap to pet), then the room overlays
-  const cr = render.creatureRect();
-  if (cr && !app.overlays.length) ui.target("Mote", cr, { role: "button" });
+  if (!app.overlays.length) {
+    for (const slot of app.room ? [0, 1] as const : [0] as const) {
+      const cr = render.creatureRect(slot);
+      if (cr) ui.target(COMPANIONS[slot], cr, { role: "button" });
+    }
+  }
   roomOverlays(L, field);
   // rails
   if (L.kind === "wide") {
@@ -271,6 +276,24 @@ function block(id: string, w: number, title: string, build: (inner: number) => v
 }
 function objectiveBlock(w: number): void {
   const s = app.session!;
+  const room = app.room;
+  if (room) {
+    block("hud-objective", w, T("Shared room"), (iw) => {
+      para(T("Caring for {name}", { name: COMPANIONS[room.selected] }), iw, "text", "room-focus");
+      const buttonW = Math.min(80, (iw - 4) / 2);
+      ui.row("room-companions", () => {
+        for (const slot of [0, 1] as const) {
+          button({
+            id: `room-companion-${slot}`, text: COMPANIONS[slot], name: T("Care for {name}", { name: COMPANIONS[slot] }),
+            style: slot === room.selected ? "companion-selected" : "companion-button", selected: slot === room.selected,
+            content: () => ui.style(__l10nStyle(slot === room.selected ? "wrap-dark" : "wrap")).label(COMPANIONS[slot]),
+            width: buttonW, act: () => selectCompanion(slot),
+          });
+        }
+      }, { width: iw, spacing: 4 });
+    });
+    return;
+  }
   block("hud-objective", w, T("Objective"), (iw) => {
     para(objectiveText(s.content), iw, "text", "objective-text");
     para(objectiveProgress(s), iw, "muted", "objective-progress");
@@ -319,6 +342,8 @@ function bondBlock(w: number): void {
     if (textWidth(a, "text") + textWidth(nextAt, "muted") + 6 <= iw) {
       ui.row("bond-row", () => { ui.style(__l10nStyle("text")).id("bond-level").label(a); ui.style(__l10nStyle("muted")).id("bond-progress").label(nextAt); }, { spacing: 6, align: "end" });
     } else { para(a, iw, "text", "bond-level"); para(nextAt, iw, "muted", "bond-progress"); }
+    // the shared room's companions grow up with their bond (rules.ageOf)
+    if (app.room) para(T("Age: {age}", { age: T(Rules.ageOf(s.state).name) }), iw, "muted", "room-age");
   });
 }
 function scoreBlock(w: number): void {
@@ -412,7 +437,7 @@ function roomOverlays(L: Layout, field: { x: number; y: number; w: number; h: nu
 
 /** The action tray: one button per allowed action with its icon, name and key (left-handed: mirrored). */
 const ACTION_ICONS: Record<string, string> = {
-  feed: "🍲", snack: "🥮", wash: "🫧", play: "🧶", rest: "💤", pet: "🤚", sing: "🎵", toss: "⚾", decorate: "🪑", wait: "⏳",
+  feed: "🍲", snack: "🥮", wash: "🫧", play: "🧶", rest: "💤", pet: "🤚", sing: "🎵", toss: "⚾", decorate: "🪑", wait: "⏳", life: "🎒", dress: "🎩", habitat: "🏡", job: "🧰", scene: "🎮", outside: "🌳", pair: "💞",
 };
 function tray(L: Layout, leftHanded: boolean): void {
   const s = app.session!;
@@ -422,11 +447,16 @@ function tray(L: Layout, leftHanded: boolean): void {
   const pad = L.kind === "phone" ? 8 : 12;
   const avail = L.lw - 2 * pad;
   const minW = L.kind === "phone" || L.kind === "land" ? 64 : 76;
-  const items = legal.map((a, i) => {
+  const items = legal.map((a, i) => ({ a, i })).filter(({ a }) => !Rules.ACTIONS[a.id]?.life).map(({ a, i }) => {
     const def = Rules.ACTIONS[a.id];
     const label = def ? T(def.label) : a.id;
     return { a, i, label, w: Math.max(minW, textWidth(label, "a-label") + 22) };
   });
+  // the shared room's extras (outfits, habitats, jobs, scenes, outside, pairing) live in one sheet
+  if (s.state.room) {
+    const label = T("More");
+    items.push({ a: { id: "life", label: "More", kind: "life", legal: app.machine === "active", reason: null, ticks: 0 }, i: legal.length, label, w: Math.max(minW, textWidth(label, "a-label") + 22) });
+  }
   if (leftHanded) items.reverse();
   // rows that wrap at the tray's width (phones: equal shares of the row)
   const wrap = (per: number): (typeof items)[] => {
@@ -609,6 +639,51 @@ function helpSheet(L: Layout): void {
     button({ id: "btn-help-close", text: T("Close"), style: "btn-primary", width: w, act: closeOverlay });
   });
 }
+/** Room life: season goals, outfits, habitats, jobs, play scenes, outside, pairing and the variety log. */
+function lifeSheet(L: Layout): void {
+  const s = app.session;
+  const room = s?.state.room;
+  if (!s || !room) return;
+  const st = s.state;
+  const busy = app.machine !== "active";
+  const needName = (n: string): string => T(n === "hygiene" ? "Cleanliness" : n === "hunger" ? "Hunger" : n === "fun" ? "Fun" : "Energy");
+  const effects = (e: Record<string, number>): string => Object.entries(e).map(([n, v]) => `${v > 0 ? "+" : "−"}${needName(n)}`).join(" ");
+  const nameOf = (list: { id: string; name?: string }[], id: string): string => T(list.find((x) => x.id === id)?.name ?? id);
+  const season = Rules.seasonOf(st);
+  const age = Rules.ageOf(st);
+  const act = (type: string, item?: string) => () => lifeAct(type, item);
+  const card = (id: string, title: string, lines: string[], cw: number, type: string, item: string | undefined, on = false, off = false) =>
+    cardButton(id, title, lines, cw, act(type, item), { style: on ? "card-done" : "card", disabled: busy || off });
+  sheet(L, T("Room life"), true, (w) => {
+    para(T("Room life"), w, "h2", "life-heading");
+    para(T("Season: {season}", { season: T(season.name) }), w, "card-title", "life-season");
+    const goals: [string, string, boolean][] = [["snack", T("Snack"), room.seasonDone.includes("snack")], ["outfit", nameOf(Life.OUTFITS, season.outfit), room.seasonDone.includes("outfit")], ["habitat", nameOf(Content.THEMES, season.habitat), room.seasonDone.includes("habitat")]];
+    para(goals.map(([, n, d]) => `${d ? "✓" : "○"} ${n}`).join("   "), w, "text", "life-goals");
+    para(T("Each season goal done earns Trust once."), w, "muted", "life-goals-note");
+    para(T("Outfit"), w, "card-title");
+    cardGrid("life-outfits", Life.OUTFITS.length, w, 120, 8, (i, cw) => { const o = Life.OUTFITS[i]!; card(`life-outfit-${o.id}`, T(o.name), [room.outfit === o.id ? T("Worn ✓") : T("Tap to wear")], cw, "dress", o.id, room.outfit === o.id); });
+    para(T("Habitat"), w, "card-title");
+    cardGrid("life-habitats", Life.HABITATS.length, w, 120, 8, (i, cw) => { const h = Life.HABITATS[i]!; card(`life-habitat-${h.id}`, nameOf(Content.THEMES, h.id), [room.habitat === h.id ? T("In use ✓") : effects(h.decay) ? T("Needs fall differently") : T("Tap to move in")], cw, "habitat", h.id, room.habitat === h.id); });
+    para(T("Jobs"), w, "card-title");
+    cardGrid("life-jobs", Life.JOBS.length, w, 150, 8, (i, cw) => { const j = Life.JOBS[i]!; card(`life-job-${j.id}`, T(j.name), [effects(j.effects), T("Costs {n} ticks.", { n: Rules.ACTIONS.job!.ticks })], cw, "job", j.id); });
+    para(T("Play scenes"), w, "card-title");
+    cardGrid("life-scenes", Life.SCENES.length, w, 150, 8, (i, cw) => { const c = Life.SCENES[i]!; const fit = c.fits === age.id; card(`life-scene-${c.id}`, T(c.name), [fit ? T("Fits this age") : effects(c.effects), T("Costs {n} ticks.", { n: Rules.ACTIONS.scene!.ticks })], cw, "scene", c.id, fit); });
+    para(T("Out and about"), w, "card-title");
+    cardGrid("life-away", 2, w, 200, 8, (i, cw) => {
+      if (i === 0) card("life-outside", T("Look outside"), [T("Needs must be half full."), T("Costs {n} ticks.", { n: Rules.ACTIONS.outside!.ticks })], cw, "outside", undefined);
+      else card("life-pair", T("Pair"), [T("Reveals a new color."), T("Costs {n} ticks.", { n: Rules.ACTIONS.pair!.ticks })], cw, "pair", undefined);
+    });
+    para(T("Variety log"), w, "card-title");
+    para(T("Colors {n}/{total}", { n: room.colors.length, total: Life.COLORS.length }) + "   " + T("Finds {n}/{total}", { n: room.finds.length, total: Life.FINDS.length }), w, "text", "life-counts");
+    if (!room.log.length) para(T("Nothing found yet. Care for Mote, then look outside or pair."), w, "muted", "life-log-empty");
+    room.log.slice(-8).reverse().forEach((e, i) => {
+      const nm = nameOf(e.kind === "color" ? Life.COLORS : Life.FINDS, e.id);
+      para(T("{name} — care {care}, bond {bond}, {age}", { name: nm, care: e.care, bond: e.bond, age: T(Rules.AGES.find((a) => a.id === e.age)?.name ?? "") }), w, "card-sub", `life-log-${i}`);
+    });
+  }, (w) => {
+    button({ id: "btn-life-close", text: T("Done"), style: "btn-primary", width: w, act: closeOverlay });
+  });
+}
 function decorSheet(L: Layout): void {
   const s = app.session;
   if (!s) return;
@@ -728,6 +803,7 @@ function titleScreen(w: number, L: Layout): void {
 
 // ------------------------------------------------------------------ modes, journey, learn, setup
 const MODES: [string, string, string][] = [
+  ["room", N("Shared room"), N("Care for Mote and Pip.")],
   ["learn", N("Learn"), N("Short interactive lessons, one rule at a time.")],
   ["journey", N("Journey"), N("48 authored stages with mastery trials.")],
   ["daily", N("Daily"), N("Today's shared seed. Ranked.")],
@@ -885,7 +961,7 @@ function profileScreen(w: number): void {
     const [n, label] = stats[i]!;
     ui.column(`stat-${i}`, () => { ui.style(__l10nStyle("stat-num")).label(String(n)); para(label, cw - 30, "text"); }, { style: "stat", width: cw, spacing: 2 });
   });
-  para(T("Achievements"), pw, "h3", "ach-heading");
+  para(T("Achievements"), pw, "card-title", "ach-heading");
   cardGrid("achievement-list", Progress.ACHIEVEMENTS.length, pw, 220, 8, (i, cw) => {
     const a = Progress.ACHIEVEMENTS[i]!;
     const on = !!p.achievements[a.id];

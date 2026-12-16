@@ -1,0 +1,44 @@
+# viewport 390x844@2
+until 600 Daily Challenge
+frames 12
+touch =Play
+until 120 Choose a mode
+frames 10
+touch =Shared room
+until 240 Caring for Mote
+frames 35
+expect 65
+save room-mote
+touch =Pip
+until 90 Caring for Pip
+frames 15
+expect 38
+save room-pip-before
+touch Feed
+frames 30
+expect 69
+expect Pip:
+save room-pip-fed
+touch =Care for Mote
+until 90 Caring for Mote
+frames 18
+expect 65
+touch Rest
+frames 30
+expect 100
+save room-mote-rested
+touch =Pause and menu
+until 90 Leave session
+frames 10
+touch =Leave session
+until 90 Choose a mode
+frames 10
+touch =Shared room
+until 120 Caring for Mote
+frames 20
+expect 100
+touch =Care for Pip
+until 90 Caring for Pip
+frames 22
+expect 69
+save room-persisted

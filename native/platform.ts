@@ -104,6 +104,18 @@ export function loadSnapshot(): Snapshot | null {
 }
 export function clearSnapshot(): void { try { storage.remove(SNAPSHOT); } catch { /* none */ } }
 
+const ROOM = "companions-room-v1";
+export interface RoomSnapshot { selected: 0 | 1; companions: [unknown, unknown] }
+export function loadRoom(): RoomSnapshot | null {
+  try {
+    const s = storage.getJson(ROOM) as unknown as RoomSnapshot | null;
+    return s && (s.selected === 0 || s.selected === 1) && Array.isArray(s.companions) && s.companions.length === 2 ? s : null;
+  } catch { return null; }
+}
+export function saveRoom(s: RoomSnapshot): void {
+  try { storage.setJson(ROOM, s as unknown as JsonValue); } catch { /* storage full: non-fatal */ }
+}
+
 // --- the game's options -----------------------------------------------------------------------
 export const options: Options = { ...Progress.DEFAULT_OPTIONS };
 const KEYS = Progress.OPTION_KEYS;

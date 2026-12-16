@@ -6,12 +6,15 @@
 // replay envelope, snapshots) and the save model (src/progress.js).
 import * as rules from "../src/rules.js";
 import * as content from "../src/content.js";
+import * as life from "../src/life.js";
 import * as sessionMod from "../src/session.js";
 import * as progress from "../src/progress.js";
 
 export type Need = "hunger" | "hygiene" | "fun" | "energy";
 export type Needs = Record<Need, number>;
-export interface ActionDef { id: string; label: string; kind: string; ticks: number; blurb: string; takesItem?: boolean }
+export type CompanionSlot = 0 | 1;
+export const COMPANIONS = ["Mote", "Pip"] as const;
+export interface ActionDef { id: string; label: string; kind: string; ticks: number; blurb: string; takesItem?: boolean; life?: string; items?: { id: string; name?: string }[] }
 export interface Legal { id: string; label: string; kind: string; legal: boolean; reason: string | null; ticks: number }
 export interface Craving { need: Need; expiresTick: number }
 export interface LastEvent { action: string; kind: string; careGain: number; bondGain: number; discoveryGain: number; cravingBonus: boolean }
@@ -23,13 +26,20 @@ export interface State {
   score: { care: number; discovery: number; bond: number; timeBonus: number };
   invalidAttempts: number; status: "active" | "complete" | "expired" | "neglected"; terminalReason: string | null;
   lastEvent: LastEvent | null;
+  openCare?: true;
+  room?: RoomState;
 }
-export interface ActResult { ok: boolean; reason?: string; careGain: number; bondGain: number; discoveryGain: number; cravingBonus: boolean; duplicate?: boolean }
+export interface RoomState {
+  season: string; outfit: string; habitat: string; color: string; colors: string[]; finds: string[]; seasonDone: string[];
+  log: { kind: string; id: string; t: number; care: number; bond: number; age: string; fresh: boolean }[];
+}
+export interface ActResult { ok: boolean; reason?: string; careGain: number; bondGain: number; discoveryGain: number; cravingBonus: boolean; duplicate?: boolean; life?: { kind: string; item?: string; fresh?: boolean; fit?: boolean; season?: string[] } }
 export interface Score { care: number; discovery: number; bond: number; timeBonus: number; invalidAttempts: number; total: number }
 export interface ContentCfg {
   id: string; name: string; seed: number; theme?: string; intro?: string; chapter?: number; index?: number;
   allowedActions: string[]; allowedDecor: string[]; decay: Needs; goals: { bondLevel?: number; care?: number; discoveries?: number; decor?: number };
   tickLimit: number; maxCommands: number; par: number; mastery?: boolean; teaches?: string[]; dailyKey?: string; stageId?: string;
+  openCare?: boolean; season?: string;
 }
 export interface Lesson { id: string; title: string; stageId: string; steps: { text: string; require: { action?: string; invalid?: string; craving?: boolean } }[] }
 export interface Theme { id: string; name: string; palette: Record<"floor" | "wall" | "wallAccent" | "rug" | "sky" | "glow" | "key", number> }
@@ -65,6 +75,16 @@ interface RulesApi {
   makeRng(seed: number): { next(): number; range(n: number): number; state: number };
   fnv1a(s: string): number;
   moodOf(state: State): string;
+  AGES: { id: string; name: string; fromBond: number }[];
+  retuneSeason(state: State, season: string): boolean;
+  seasonOf(state: State): { id: string; name: string; outfit: string; habitat: string };
+  ageOf(state: State): { id: string; name: string; fromBond: number };
+}
+interface Named { id: string; name: string }
+interface LifeApi {
+  OUTFITS: Named[]; HABITATS: { id: string; decay: Record<string, number> }[]; JOBS: (Named & { effects: Record<string, number> })[];
+  SCENES: (Named & { fits: string; effects: Record<string, number> })[]; COLORS: (Named & { tint: number; rare?: boolean })[];
+  FINDS: (Named & { rare?: boolean })[]; SEASONS: { id: string; name: string; outfit: string; habitat: string }[]; SEASON_GOAL_BOND: number;
 }
 interface ContentApi {
   THEMES: Theme[]; DEFAULT_THEME: string; DECOR_ITEMS: { id: string; name: string; slot: string }[];
@@ -72,6 +92,7 @@ interface ContentApi {
   CHALLENGES: { id: string; name: string; blurb: string }[];
   getStage(id: string): ContentCfg | null; getLesson(id: string): Lesson | null;
   practiceConfig(id: string, seed: number): ContentCfg; challengeConfig(id: string): ContentCfg | null;
+  roomConfig(pip?: boolean): ContentCfg;
   dailyConfig(key: string): ContentCfg; scoreChaseConfig(seed: number): ContentCfg; dailyKeyFor(d: Date): string;
 }
 interface ProgressApi {
@@ -87,6 +108,7 @@ interface ProgressApi {
   journeyUnlockedCount(p: Profile, stages: ContentCfg[]): number;
 }
 
+export const Life = life as unknown as LifeApi;
 export const Rules = rules as unknown as RulesApi;
 export const Content = content as unknown as ContentApi;
 export const Progress = progress as unknown as ProgressApi;

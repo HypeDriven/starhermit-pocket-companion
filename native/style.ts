@@ -32,6 +32,7 @@ const CONTRAST: Tokens = {
 let current: Tokens = { ...BASE };
 export function initStyles(): void {
   const css = files.readJson("assets/ui-style.json") as unknown as ui.CssStyles;
+  const companionPadding = { top: 8, bottom: 8, start: 4, end: 4 };
   __l10nSetFont({ family: "sans-serif" });
   ui.setTheme({
     fontSize: 16, smallSize: 13.6, headingSize: 24, padding: 8, spacing: 10, radius: 12,
@@ -41,6 +42,8 @@ export function initStyles(): void {
   ui.setTokens(css.tokens);
   __l10nStyles({
     ...css.styles,
+    ".companion-button": { ...css.styles[".btn"], padding: companionPadding },
+    ".companion-selected": { ...css.styles[".btn-primary"], padding: companionPadding },
     label: { text: { color: "$text" } },
     paragraph: { text: { color: "$text" } },
     heading: { text: { color: "$text" } },

@@ -1,0 +1,16 @@
+# Growing up: a new companion in the shared room is Little, and the Bond block says so.
+# viewport 1280x800@1
+until 600 Daily Challenge
+frames 10
+click =Play
+until 120 Choose a mode
+frames 10
+click =Shared room
+until 240 Caring for Mote
+frames 20
+expect Age: Little
+save room-age
+click =Pip
+until 90 Caring for Pip
+frames 10
+expect Age: Little

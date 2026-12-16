@@ -33,7 +33,7 @@ import {
   renderer, scene, type Material, type Object3D, type Texture,
 } from "starhermit:scene";
 import { OffscreenCanvas, Path2D, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
-import { Content, Rules, type Theme } from "./game.ts";
+import { Content, Rules, type CompanionSlot, type Theme } from "./game.ts";
 import { MOTE_MAX, spriteCap, type Look } from "./quality.ts";
 
 export interface Rect { x: number; y: number; width: number; height: number }
@@ -574,6 +574,13 @@ function buildDecorMesh(itemId: string): Group | null {
 // ---------------------------------------------------------------- creature
 const creature = new Group();
 scene.add(creature);
+let companionFocus: CompanionSlot | null = null;
+let idleCompanion: Group | null = null;
+let idleMaterial: MeshLambertMaterial | MeshStandardMaterial | null = null;
+let idleMood = "content";
+const pipTint = new Color(0x8c85ed);
+const roomX = (slot: CompanionSlot): number => slot === 0 ? -0.66 : 0.66;
+const roomScale = 0.79;
 const creatureMats = new Set<MeshStandardMaterial>();
 let bodyMat: MeshLambertMaterial | MeshStandardMaterial | null = null;
 let body: Mesh | null = null;
@@ -585,9 +592,24 @@ const blob = new Mesh(new CircleGeometry(0.78, 32), new MeshBasicMaterial({ colo
 blob.rotation.x = -Math.PI / 2;
 blob.position.set(0, 0.016, 0.05);
 scene.add(blob);
+const idleBlob = blob.clone();
+idleBlob.visible = false;
+scene.add(idleBlob);
 let builtCreature = "";
+let outfitGroup: Group | null = null;
+let outfitId = "";
+let varietyTint = 0;
+const varietyColor = new Color();
 
 function buildCreature(): void {
+  if (idleCompanion) scene.remove(idleCompanion);
+  if (idleMaterial) {
+    if (idleMaterial instanceof MeshStandardMaterial) envMats.delete(idleMaterial);
+    idleMaterial.dispose();
+  }
+  idleCompanion = idleMaterial = null;
+  const wornOutfit = outfitId;
+  outfitGroup = null; outfitId = "";
   for (const c of [...creature.children]) { creature.remove(c); disposeTree(c); }
   for (const m of creatureMats) envMats.delete(m);
   creatureMats.clear();
@@ -654,7 +676,9 @@ function buildCreature(): void {
   creature.add(tail);
   for (const m of creatureMats) envMats.add(m);
   builtCreature = tier();
+  setCompanionFocus(companionFocus, idleMood);
   applyScene();
+  if (wornOutfit) setLook(wornOutfit, varietyTint);
 }
 
 // ---------------------------------------------------------------- highlight ring and particles
@@ -676,7 +700,7 @@ function burst(kind: SpriteKind, count = 8): void {
   const n = Math.max(0, Math.min(count, budget));
   for (let i = 0; i < n; i++) {
     particles.push({
-      x: (rand() - 0.5) * 0.8, y: 0.9 + rand() * 0.5, z: 0.5 + rand() * 0.2,
+      x: creature.position.x + (rand() - 0.5) * 0.8, y: 0.9 + rand() * 0.5, z: 0.5 + rand() * 0.2,
       rot: rand() * 0.6 - 0.3, scale: 0.18 + rand() * 0.14, kind, life: 0,
       maxLife: reducedMotion ? 0.5 : 1.1 + rand() * 0.5,
       vx: (rand() - 0.5) * 0.5, vy: 0.8 + rand() * 0.6, vz: (rand() - 0.5) * 0.2,
@@ -774,7 +798,7 @@ export function applyLook(next: Look): void {
   // Background via scene.background; the post chain tone-maps it as the old composer did (engine.minor 29).
   scene.background = new Color(0x241d2b);
   if (particles.length > spriteCap(next)) particles.splice(0, particles.length - spriteCap(next));
-  if (builtCreature !== tier()) buildCreature();
+  if (builtCreature !== tier() || (idleCompanion && bodySegs !== b.body.join("x"))) buildCreature();
   else if (body && bodySegs !== b.body.join("x")) {
     bodySegs = b.body.join("x");
     body.geometry.dispose();
@@ -808,7 +832,77 @@ export function setDecor(items: string[]): void {
   const env = look?.reflections ? envTex : null;
   for (const m of envMats) if (m.envMap !== env) m.envMap = env;
 }
+// Room life: the worn outfit (small low-poly pieces on the body) and the color variety tint.
+export function setLook(outfit: string, tint: number): void {
+  varietyTint = tint;
+  if (outfit === outfitId && outfitGroup) return;
+  outfitId = outfit;
+  if (outfitGroup) { creature.remove(outfitGroup); disposeTree(outfitGroup); outfitGroup = null; }
+  if (!outfit) return;
+  const g = new Group();
+  const m = (c: number): Material => mat(c, 0.7);
+  if (outfit === "sunhat") {
+    const brim = new Mesh(new CylinderGeometry(0.55, 0.55, 0.04, 24), m(0xf2d27a)); brim.position.set(0, 1.12, 0);
+    const crown = new Mesh(new CylinderGeometry(0.28, 0.32, 0.26, 20), m(0xf2d27a)); crown.position.set(0, 1.26, 0);
+    const band = new Mesh(new CylinderGeometry(0.33, 0.33, 0.07, 20), m(0xd9577e)); band.position.set(0, 1.17, 0);
+    g.add(brim, crown, band);
+  } else if (outfit === "scarf") {
+    const wrap = new Mesh(new TorusGeometry(0.46, 0.09, 10, 28), m(0xc4503c)); wrap.position.set(0, 0.62, 0.02); wrap.rotation.x = Math.PI / 2;
+    const tail = new Mesh(new BoxGeometry(0.14, 0.4, 0.05), m(0xc4503c)); tail.position.set(0.22, 0.4, 0.5); tail.rotation.z = 0.15;
+    g.add(wrap, tail);
+  } else if (outfit === "cape") {
+    const cape = new Mesh(new CylinderGeometry(0.5, 0.7, 0.8, 4, 1, true), new MeshLambertMaterial({ color: 0x5a47b8, side: DoubleSide }));
+    cape.position.set(0, 0.55, -0.3); cape.rotation.y = Math.PI / 4; cape.scale.set(1, 1, 0.35);
+    const clasp = new Mesh(new SphereGeometry(0.07, 10, 8), m(0xf2c94c)); clasp.position.set(0, 0.88, 0.45);
+    g.add(cape, clasp);
+  } else if (outfit === "goggles") {
+    for (const side of [-1, 1]) {
+      const lens = new Mesh(new TorusGeometry(0.13, 0.04, 8, 16), m(0x3b3b4a)); lens.position.set(side * 0.2, 0.86, 0.52);
+      g.add(lens);
+    }
+    const strap = new Mesh(new TorusGeometry(0.6, 0.03, 6, 28), m(0x3b3b4a)); strap.position.set(0, 0.86, 0); strap.rotation.x = Math.PI / 2; strap.scale.set(1, 1, 1);
+    g.add(strap);
+  }
+  g.traverse((n) => { if (n instanceof Mesh) n.castShadow = true; });
+  outfitGroup = g;
+  creature.add(g);
+}
 export function setMood(m: string): void { if (MOOD_COLORS[m]) mood = m; }
+
+/** Use the same fitted model for both residents, with a separate colour material. */
+export function setCompanionFocus(slot: CompanionSlot | null, otherMood = "content"): void {
+  companionFocus = slot;
+  idleMood = otherMood;
+  const shared = slot !== null;
+  creature.position.x = shared ? roomX(slot) : 0;
+  creature.scale.setScalar(shared ? roomScale : 1);
+  ring.position.x = blob.position.x = creature.position.x;
+  ring.scale.setScalar(shared ? roomScale : 1);
+  if (shared && !idleCompanion && bodyMat) {
+    const worn = outfitGroup;
+    if (worn) creature.remove(worn);
+    idleMaterial = bodyMat.clone();
+    if (idleMaterial instanceof MeshStandardMaterial) envMats.add(idleMaterial);
+    idleCompanion = creature.clone();
+    idleCompanion.traverse((node) => {
+      if (node instanceof Mesh && node.material === bodyMat) node.material = idleMaterial!;
+    });
+    if (worn) creature.add(worn);
+    scene.add(idleCompanion);
+    applyScene();
+  }
+  idleBlob.visible = shared;
+  if (!idleCompanion || !idleMaterial) return;
+  idleCompanion.visible = shared;
+  if (shared) {
+    idleCompanion.position.set(roomX(slot === 0 ? 1 : 0), 0, 0);
+    idleCompanion.scale.setScalar(roomScale);
+    idleBlob.position.x = idleCompanion.position.x;
+    idleBlob.scale.setScalar(roomScale);
+    idleMaterial.color.set(MOOD_COLORS[idleMood] ?? MOOD_COLORS.content!);
+    if (slot === 0) idleMaterial.color.lerp(pipTint, 0.65);
+  }
+}
 
 /** Presentation reaction for a rules event (event hierarchy enforced). */
 export function react(actionId: string, kind: string, opts: { discovery?: boolean; cravingMet?: boolean } = {}): void {
@@ -869,11 +963,15 @@ function toWindow(v: Vector3): { x: number; y: number } | null {
 /** render.js anchorToScreen('creature'): the point above Mote's head (window px). */
 export function creatureAnchor(): { x: number; y: number } | null {
   creature.getWorldPosition(tmp);
-  headPoint.set(tmp.x, tmp.y + 1.7, tmp.z);
+  headPoint.set(tmp.x, tmp.y + 1.7 * creature.scale.y, tmp.z);
   return toWindow(headPoint);
 }
 /** Mote's on-screen box (window px) for its named target. */
-export function creatureRect(): Rect | null {
+export function creatureRect(slot: CompanionSlot = 0): Rect | null {
+  const scale = companionFocus === null ? 1 : roomScale;
+  const x = companionFocus === null ? 0 : roomX(slot);
+  boxA.set(x - 0.7 * scale, 1.45 * scale, 0.3);
+  boxB.set(x + 0.7 * scale, 0, 0.3);
   const a = toWindow(boxA), b = toWindow(boxB);
   if (!a || !b) return null;
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) };
@@ -881,14 +979,16 @@ export function creatureRect(): Rect | null {
 const raycaster = new Raycaster();
 const hitNdc = new Vector2();
 /** render.js _tap: whether a window point hits Mote. */
-export function hitsCreature(x: number, y: number): boolean {
-  if (!active || view.width < 2) return false;
+export function hitCompanion(x: number, y: number): CompanionSlot | null {
+  if (!active || view.width < 2) return null;
   probe.position.copy(camera.position);
   probe.quaternion.copy(camera.quaternion);
   probe.updateMatrixWorld(true);
   hitNdc.set(((x - view.x) / view.width) * 2 - 1, -((y - view.y) / view.height) * 2 + 1);
   raycaster.setFromCamera(hitNdc, probe);
-  return raycaster.intersectObject(creature, true).length > 0;
+  if (raycaster.intersectObject(creature, true).length > 0) return companionFocus ?? 0;
+  return companionFocus !== null && idleCompanion && raycaster.intersectObject(idleCompanion, true).length > 0
+    ? companionFocus === 0 ? 1 : 0 : null;
 }
 
 // ---------------------------------------------------------------- each frame
@@ -918,9 +1018,11 @@ export function update(dtIn: number, w: number, h: number, rect: Rect): void {
     body.position.y = 0.62 + breathe + reactLift;
     reaction = Math.max(0, reaction - dt * 1.6);
     moodColor.set(MOOD_COLORS[mood] ?? MOOD_COLORS.content!);
+    if (companionFocus === 1) moodColor.lerp(pipTint, 0.65);
+    if (varietyTint) moodColor.lerp(varietyColor.set(varietyTint), 0.5);
     bodyMat.color.lerp(moodColor, Math.min(1, dt * 3));
     const lift = body.position.y - 0.62;
-    blob.scale.setScalar(1 - Math.max(0, lift) * 0.9);
+    blob.scale.setScalar(creature.scale.x * (1 - Math.max(0, lift) * 0.9));
     const droop = droops[mood] ?? 0.1;
     ears.forEach((ear, i) => {
       const side = i === 0 ? -1 : 1;
@@ -944,6 +1046,7 @@ export function update(dtIn: number, w: number, h: number, rect: Rect): void {
     } else creature.rotation.z = 0;
     if ("emissive" in bodyMat) bodyMat.emissive.set(highlight === 1 ? 0x224422 : highlight === -1 ? 0x442222 : 0x000000);
   }
+  if (idleCompanion?.visible) idleCompanion.position.y = rm ? 0 : Math.sin(elapsed * 2.3 + 1.8) * 0.012;
   // Highlight ring.
   const ringTarget = highlight === 0 ? 0 : 0.85;
   ringMat.opacity += (ringTarget - ringMat.opacity) * Math.min(1, dt * 8);
