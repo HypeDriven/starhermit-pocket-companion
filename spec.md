@@ -1,6 +1,6 @@
 # Pocket Companion — Product and Game Specification
 
-**Document status:** running specification of the game as built: a StarHermit engine script game (engine 1.62.0, `engine.minor=62`), played natively by the StarHermit client and in browsers by the engine's web runtime.
+**Document status:** running specification of the game as built: a StarHermit engine script game (engine 1.72.0, `engine.minor=71`), played natively by the StarHermit client and in browsers by the engine's web runtime.
 **Game index:** 64  
 **Genre:** Companion simulation  
 **Players:** 1 player; optional asynchronous score comparison  
@@ -198,7 +198,7 @@ No module mutates rules state except through a validated command; rendering read
 ## 6. StarHermit integration
 
 ### Packaging and launch
-- `starhermit.txt`: `launch=index.html` (the engine's web loader from `npm run package`, with `starhermit-files.json`), `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities `platform,storage,clipboard`, the `control.*` actions (`slot1`–`slot10` on the number keys and numpad, `hint` H, `undo` U, `camera` C, `pause` Escape) with gamepad defaults (Start pause, North hint, West undo, Select camera; the tray and every button by D-pad focus and South), `server=score-script.js`.
+- `starhermit.txt`: `launch=index.html` (the engine's web loader from `npm run package`, with `starhermit-files.json`), `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.72.0`, `engine.minor=71`, capabilities `platform,storage,clipboard`, the `control.*` actions (`slot1`–`slot10` on the number keys and numpad, `hint` H, `undo` U, `camera` C, `pause` Escape) with gamepad defaults (Start pause, North hint, West undo, Select camera; the tray and every button by D-pad focus and South), `server=score-script.js`.
 - `.starhermitignore` leaves out tests/, tools/, docs and the dev server.
 
 ### Controls
@@ -322,9 +322,9 @@ The shared room (title → Play → Shared room) holds two companions, Mote and 
 - **Seasons.** The window's season (from the device date: spring, summer, autumn, winter) sets three goals, a Snack, the season's outfit and the season's habitat; each earns Trust once, and the goals reset when the season changes.
 - Refusals use the same reason line as other actions (not enough trust, needs too low, nothing new to find, too tired).
 
-## Engine 1.62.0
+## Engine 1.72.0
 
-Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.72.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -334,4 +334,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.62.0 (host API minor 62), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.72.0 (host API minor 71), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
